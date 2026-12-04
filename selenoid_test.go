@@ -544,6 +544,8 @@ func TestProxySessionCanceled(t *testing.T) {
 		Cancel:  ch,
 	}
 
+	oldTimeout := timeout
+	t.Cleanup(func() { timeout = oldTimeout })
 	timeout = 100 * time.Millisecond
 	resp, err := http.Post(With(srv.URL).Path("/wd/hub/session"), "", bytes.NewReader([]byte("{}")))
 	assert.NoError(t, err)
@@ -580,6 +582,8 @@ func TestNewSessionTimeout(t *testing.T) {
 		Cancel:  ch,
 	}
 
+	oldTimeout := timeout
+	t.Cleanup(func() { timeout = oldTimeout })
 	timeout = 30 * time.Millisecond
 	resp, err := http.Post(With(srv.URL).Path("/wd/hub/session"), "", bytes.NewReader([]byte("{}")))
 	assert.NoError(t, err)
@@ -608,6 +612,8 @@ func TestProxySessionTimeout(t *testing.T) {
 		Cancel:  ch,
 	}
 
+	oldTimeout := timeout
+	t.Cleanup(func() { timeout = oldTimeout })
 	timeout = 30 * time.Millisecond
 	resp, err := http.Post(With(srv.URL).Path("/wd/hub/session"), "", bytes.NewReader([]byte("{}")))
 	assert.NoError(t, err)
