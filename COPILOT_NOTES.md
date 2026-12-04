@@ -10,8 +10,11 @@
 
 ## Tech / Build
 - Go `1.25.x` (`go.mod`), Docker SDK `github.com/docker/docker v28`.
-- Go is **not** installed locally (Windows) → builds/tests run in GitHub Actions.
-- `ci/test.sh`: `go test -tags 's3 metadata' -race ...` + `govulncheck` (exclusions in `.govuln_exclude`).
+- Go is not on PATH, but an SDK exists at `C:\Users\A342540\sdk\go1.27.4\bin` (set `GOTOOLCHAIN=local`). Docker Desktop is available.
+- On Windows, `TestConfigError` and `TestS3Uploader` fail (OS-specific error messages/paths) – pre-existing, not a regression.
+- Reliable test run (like CI, incl. `-race`): `docker run --rm -v "${PWD}:/src" -w /src golang:1.25 go test -tags 's3 metadata' -race -count=1 ./...`
+- `TestFileUploadTwoFiles` is rarely flaky (shared global `manager`/`queue`/`sessions` state).
+- `ci/test.sh`: `go test -tags 's3 metadata' -race ... ./...` + `govulncheck` (exclusions in `.govuln_exclude`). Before 2026-12 it lacked `./...` and only tested the root package.
 - `ci/build.sh`: cross-compile with `gox` → `dist/selenoid_<os>_<arch>`; ldflags set `main.gitRevision`, `main.buildStamp`.
   - Caution: `{{.Dir}}` in the output name = checkout directory name (`selenoid` in CI); Dockerfile expects `dist/selenoid_linux_$TARGETARCH`.
 - Build tags: `s3` (S3 upload, `upload/s3.go`), `metadata` (`metadata.go`, session metadata JSON). Without tags these features are missing.
@@ -58,8 +61,20 @@
 - Video: bind mount is resolved on the **host** → set `OVERRIDE_VIDEO_OUTPUT_DIR` to the host path when Selenoid runs in a container.
 - Containers run `privileged` by default (disable with `-disable-privileged` → then `CAP_ADD SYS_ADMIN`), `AutoRemove: true`.
 
+## Container Cleanup Path (investigated: leftover containers on Docker 29.5.1)
+- `driver.quit()` → `DELETE /wd/hub/session/{id}` → `proxy()` (`selenoid.go` ~532): under `sess.Lock` it sets `cancel = sess.Cancel`, removes session, `queue.Release()`. Cancel runs **after** the proxied DELETE finishes, in a separate goroutine (`done` channel).
+- `Cancel` (`service/docker.go`): stop video container → copy logs (optional, bounded by cleanup timeout) → deferred `removeContainer`.
+- Cleanup timeout = `-session-delete-timeout` (`Environment.SessionDeleteTimeout`, fallback 30s) via `cleanupTimeout()`; cleanup Docker calls use their own `context.WithTimeout`, never the unbounded create `ctx`.
+- `removeContainer(cli, requestId, id, timeout)`: force-remove with retry every 500ms until success/NotFound or timeout. Needed because containers use `AutoRemove: true` → daemon auto-remove races with our remove (409 Conflict "removal ... already in progress"); retry also covers a failed auto-remove. Errors checked with `cerrdefs` (`github.com/containerd/errdefs`).
+- `stopVideoContainer`: TERM + wait (so the video gets finalized), then **always** removes, even if kill fails.
+- `StartWithCancel`: all error paths after container start remove the browser container (incl. `NetworkConnect` for additionalNetworks).
+- Unit tests for this: `service/docker_test.go` (mock Docker API via `httptest`, `client.WithVersion("1.44")`).
+- Still open: `reverseProxy()` (devtools/download/clipboard) mutates `sess.TimeoutCh` **without `sess.Lock`** → data race with `proxy()`; possible double `close` panic or orphaned timers.
+- Still open: on shutdown, async cancel goroutines may not finish before process exit.
+- Useful log markers: `SESSION_DELETED`, `REMOVING_CONTAINER`, `RETRYING_CONTAINER_REMOVAL`, `CONTAINER_REMOVED`, `FAILED_TO_REMOVE_CONTAINER`, `FAILED_TO_STOP_VIDEO_CONTAINER`, `VIDEO_CONTAINER_STOP_TIMED_OUT`.
+
 ## Tests
-- `selenoid_test.go`, `service_test.go`, `config_test.go`, `utils_test.go`, `s3_test.go` (tag `s3`).
+- `selenoid_test.go`, `service_test.go`, `config_test.go`, `utils_test.go`, `s3_test.go` (tag `s3`), `service/docker_test.go`.
 - Docker API is mocked via `httptest` (`service_test.go` points `DOCKER_HOST` to the mock server) – no real Docker required.
 
 ## Recent Changes in the Fork
