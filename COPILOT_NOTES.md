@@ -9,11 +9,13 @@
 - Go module name is still `github.com/aerokube/selenoid` (do not rename imports!).
 
 ## Tech / Build
-- Go `1.25.x` (`go.mod`), Docker SDK `github.com/docker/docker v28`.
+- Go `1.26.11` (`go.mod` directive; workflows use `go-version: ~1.26.11`), Docker SDK `github.com/docker/docker v28`.
 - Go is not on PATH, but an SDK exists at `C:\Users\A342540\sdk\go1.27.4\bin` (set `GOTOOLCHAIN=local`). Docker Desktop is available.
 - On Windows, `TestConfigError` and `TestS3Uploader` fail (OS-specific error messages/paths) – pre-existing, not a regression.
-- Reliable test run (like CI, incl. `-race`): `docker run --rm -v "${PWD}:/src" -w /src golang:1.25 go test -tags 's3 metadata' -race -count=1 ./...`
-- `TestFileUploadTwoFiles` is rarely flaky (shared global `manager`/`queue`/`sessions` state).
+- Reliable test run (like CI, incl. `-race`): `docker run --rm -v "${PWD}:/src" -w /src golang:1.26 go test -tags 's3 metadata' -race -count=1 ./...`
+- Tests share global state (`manager`, `queue`, `sessions`, `timeout`). Tests that change `timeout` must restore it (`t.Cleanup`): a leaked 30ms `timeout` made `TestFileUploadTwoFiles` hang (session timer released the queue, then the test's `queue.Release()` blocked forever). Fixed.
+- `-count>1` fails in `TestGetKey` (pre-existing, global state); use `-count=1`.
+- govulncheck locally: `docker run ... golang:1.26 bash -c 'go install golang.org/x/vuln/cmd/govulncheck@latest && $(go env GOPATH)/bin/govulncheck -tags "s3 metadata" ./...'`. After the 2026 dependency bump: 0 reachable vulns (only unreachable, unfixed ones in docker/docker v28 and aws-sdk-go v1).
 - `ci/test.sh`: `go test -tags 's3 metadata' -race ... ./...` + `govulncheck` (exclusions in `.govuln_exclude`). Before 2026-12 it lacked `./...` and only tested the root package.
 - `ci/build.sh`: cross-compile with `gox` → `dist/selenoid_<os>_<arch>`; ldflags set `main.gitRevision`, `main.buildStamp`.
   - Caution: `{{.Dir}}` in the output name = checkout directory name (`selenoid` in CI); Dockerfile expects `dist/selenoid_linux_$TARGETARCH`.
@@ -80,3 +82,19 @@
 ## Recent Changes in the Fork
 - Docker API version negotiation instead of a fixed old version (fixes "client version too old").
 - Go upgrade, release/build workflows switched to GHCR.
+- Dependency bump (minor/patch only): Go 1.25 → 1.26.11, x/net 0.63, otel 1.48, go-connections 0.8.2, gorilla/websocket 1.5.3, mafredri/cdp 0.35, testify 1.12.1, plus indirect deps. Fixed 13 reachable vulns (stdlib, x/net, otel).
+- Deliberately NOT upgraded (migrations, not bumps) – see TODO below.
+
+## TODO (open work)
+- [ ] **Migrate `github.com/docker/docker` v28 → `github.com/moby/moby/client` (+ `moby/moby/api`)**
+  - v28.5.2 is the last release of the old module path; Docker 29 split the SDK into new modules.
+  - Affects `main.go` (client creation/negotiation), `service/docker.go` (container/network/image types, `nat`), `service_test.go` and `service/docker_test.go` (mock API version).
+  - govulncheck reports unfixed (currently unreachable) vulns in docker/docker v28 (GO-2026-5746, -5668, -5617, -4887, -4883); the last two are in `.govuln_exclude`.
+  - Verify against Docker 29.x (container cleanup path, API version negotiation).
+- [ ] **Migrate `github.com/aws/aws-sdk-go` v1 (EOL) → `github.com/aws/aws-sdk-go-v2`**
+  - Only used in `upload/s3.go` and `s3_test.go` (build tag `s3`).
+  - New API: config loading, S3 client, upload manager (`feature/s3/manager`); keep existing flags (endpoint, region, path style, SSE, storage class, include/exclude).
+  - Unfixed (unreachable) vulns in v1: GO-2022-0646, GO-2022-0635.
+- [ ] **Migrate `github.com/imdario/mergo` v0.3.16 → `dario.cat/mergo` v1**
+  - Module renamed; used in `session/session.go:56` (`Merge` + `WithOverride`, extension capabilities) and `selenoid.go:151` (`Merge`, `selenoid:options`). Check semantics (zero values, slices, maps) – v1 changed some edge cases.
+  - Add/extend tests for capability merging before switching.
